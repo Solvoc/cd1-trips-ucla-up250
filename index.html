@@ -224,17 +224,76 @@ function style(f){
  if(f.mode==='walk')return{color:css('--wk'),weight:3,dashArray:'1 6'};
  return{color:css('--bk'),weight:3,dashArray:'8 6'};
 }
-function drawRoutes(fit){
- routeLayer.clearLayers();const b=L.latLngBounds([]);
+function drawRoutes(fit,anim){
+ stopAnim();routeLayer.clearLayers();const b=L.latLngBounds([]);const items=[];
  for(const [k,z] of Object.entries(Z))map.getPane('p_'+k).style.zIndex=(focus===k?455:z);
  for(const f of ROUTES){if(f.pair!==cur||(!show[f.mode]&&focus!==f.mode))continue;
   const st=style(f); if(focus&&f.mode!==focus)Object.assign(st,{color:css('--mute'),opacity:.3,weight:Math.min(st.weight||3,3)});
-  const pl=L.polyline(f.c,Object.assign({lineCap:'round',pane:'p_'+f.mode,renderer:RND[f.mode]},st));
+  const grow=anim&&focus&&f.mode===focus&&ANIM_OK;
+  const pl=L.polyline(grow?[]:f.c,Object.assign({lineCap:'round',pane:'p_'+f.mode,renderer:RND[f.mode]},st));
+  if(grow)items.push({f,pl});
   const t=f.mode==='streetcar_1930'?(f.sub==='ride'?f.line:'Walk (1930)'):f.mode==='tram'?(f.sub==='ride'?'Tram on '+f.line.replace('Yellow Car ','Route ').replace('Red Car: ',''):f.sub==='rail'?f.line+' (rail)':'Walk'):f.mode==='transit'?(f.route||f.sub):f.mode;
-  pl.bindTooltip(esc(t),{sticky:true});pl.addTo(routeLayer);b.extend(pl.getBounds())}
+  pl.bindTooltip(esc(t),{sticky:true});pl.addTo(routeLayer);b.extend(grow?L.latLngBounds(f.c):pl.getBounds())}
  const r=R.find(x=>x.pair===cur);
  for(const d of D){const on=r&&(d.name===r.origin||d.name===r.destination);mk[d.id].setStyle({radius:on?8:5,fillColor:on?css('--ink'):css('--bg')})}
  if(fit&&b.isValid())map.fitBounds(b,{padding:[30,30]});
+ if(items.length)playAnim(items);
+}
+
+// ---- Route drawing animation (plays when a mode is selected) ----
+// Rules: the line is drawn origin -> destination; each mode draws at one constant speed on every trip.
+//  - Streetcar, tram, transit, drive: drawing speed is proportional to the mode's average travel speed
+//    (all 42 trips: route miles / minutes), scaled so the longest drawing of any of them takes ANIM_MAX_S.
+//  - Walk, bike: drawing speed set only by that cap (the mode's longest trip takes ANIM_MAX_S).
+//  - A short pause at every transfer, before the next vehicle is drawn.
+const ANIM_MAX_S=10, ANIM_PAUSE_S=0.35;
+const ANIM_OK=!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);
+const MIN_COL={streetcar_1930:'sc1930_min',tram:'tram_min',transit:'transit_min',drive:'drive_traffic_min',walk:'walk_min',bike:'bike_min'};
+const miOf=c=>{let d=0;for(let i=1;i<c.length;i++)d+=Math.hypot((c[i][0]-c[i-1][0])*69,(c[i][1]-c[i-1][1])*57.2);return d};
+const isBoard=f=>f.mode==='streetcar_1930'?f.sub==='ride':f.mode==='tram'?(f.sub==='ride'||f.sub==='rail'):f.mode==='transit'?f.sub!=='walk':false;
+let animTok=0,animSpd=null;
+function animSpeeds(){ // miles of line drawn per second, per mode (computed once)
+ if(animSpd)return animSpd;
+ const L={},T={},mx={};
+ for(const k of BARK){L[k]=0;T[k]=0;mx[k]=0}
+ const by={};for(const f of ROUTES){const key=f.pair+'|'+f.mode;(by[key]=by[key]||[]).push(f)}
+ const trips=[];
+ for(const [key,fs] of Object.entries(by)){
+  const [p,k]=[+key.split('|')[0],key.split('|')[1]];const r=R.find(x=>x.pair===p);const mins=r&&r[MIN_COL[k]];
+  const mi=fs.reduce((a,f)=>a+miOf(f.c),0);
+  mx[k]=Math.max(mx[k],mi);
+  if(mins!=null&&!isNaN(mins)&&mins>0){L[k]+=mi;T[k]+=mins/60}
+  trips.push({k,mi,n:Math.max(0,fs.filter(isBoard).length-1)});
+ }
+ const mph={};for(const k of BARK)mph[k]=T[k]>0?L[k]/T[k]:0;
+ let K=0;for(const t of trips){if(t.k==='walk'||t.k==='bike'||!mph[t.k])continue;K=Math.max(K,t.mi/(mph[t.k]*(ANIM_MAX_S-t.n*ANIM_PAUSE_S)))}
+ animSpd={};
+ for(const k of BARK)animSpd[k]=(k==='walk'||k==='bike')?mx[k]/ANIM_MAX_S:K*mph[k];
+ return animSpd;
+}
+function stopAnim(){animTok++}
+function playAnim(items){
+ const spd=animSpeeds()[focus];if(!spd){for(const it of items)it.pl.setLatLngs(it.f.c);return}
+ const tok=++animTok;let t=0,boards=0;
+ for(const it of items){
+  const c=it.f.c,cum=[0];for(let i=1;i<c.length;i++)cum.push(cum[i-1]+miOf([c[i-1],c[i]]));
+  if(isBoard(it.f)){if(boards>0)t+=ANIM_PAUSE_S;boards++}
+  it.c=c;it.cum=cum;it.t0=t;t+=cum[cum.length-1]/spd;it.t1=t;it.done=false;
+ }
+ const total=t,t00=performance.now();
+ const part=(it,frac)=>{const d=frac*it.cum[it.cum.length-1];let i=1;while(i<it.cum.length-1&&it.cum[i]<d)i++;
+  const a=it.c[i-1],b=it.c[i],seg=it.cum[i]-it.cum[i-1],u=seg>0?(d-it.cum[i-1])/seg:1;
+  return it.c.slice(0,i).concat([[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]])};
+ const frame=now=>{
+  if(tok!==animTok)return;const el=(now-t00)/1000;
+  for(const it of items){
+   if(it.done)continue;
+   if(el>=it.t1){it.pl.setLatLngs(it.c);it.done=true}
+   else if(el>it.t0&&it.cum.length>1)it.pl.setLatLngs(part(it,(el-it.t0)/(it.t1-it.t0)));
+  }
+  if(el<total)requestAnimationFrame(frame);
+ };
+ requestAnimationFrame(frame);
 }
 
 function legs(t){
@@ -274,7 +333,7 @@ function select(p,fromHash){
  const ffPos=r.drive_freeflow_min/max*100;
  document.getElementById('panel').innerHTML=`<h2>${esc(r.origin)} → ${esc(r.destination)}</h2>
  <div class="when">${esc(r.type)} trip · ${esc(r.day_time)}</div>
- <p class="hint">Click a mode to highlight its route; click again to show all.</p>
+ <p class="hint">Click a mode to highlight and replay its route; click again to show all.</p>
  ${(()=>{const c=cars1930(p);return bar('1930 streetcar',`${c.label?c.label+' · ':''}${r.sc1930_transfers} transfer${r.sc1930_transfers==1?'':'s'}`,r.sc1930_min,max,c.bg)})()}
  ${bar('Tram + rail',`${r.tram_uses_tram?'tram every '+m(r.tram_headway_min)+' min':'rail only'}${r.tram_rail_ride_min>0&&r.tram_uses_tram?' + rail':''} · ${r.tram_transfers} transfer${r.tram_transfers==1?'':'s'}`,r.tram_min,max,'--tm')}
  ${bar('Transit today',r.transit_transfers!=null?`${r.transit_transfers} transfer${r.transit_transfers==1?'':'s'}`:'no itinerary found',r.transit_min,max,'--tr')}
@@ -287,7 +346,7 @@ function select(p,fromHash){
  <dt>Transit today</dt><dd>${legs(r.transit_legs)}</dd>
  <dt>Driving</dt><dd>${(+r.drive_mi).toFixed(1)} mi, ${(+r.drive_freeway_mi).toFixed(1)} on freeways · ${r.drive_signals} signals</dd></dl></div>`;
  wireBars();
- drawRoutes(true);
+ drawRoutes(true,!!focus);
 }
 const BARK=['streetcar_1930','tram','transit','drive','walk','bike'];
 function wireBars(){
@@ -295,7 +354,7 @@ function wireBars(){
  pn.querySelectorAll('.bar').forEach((b,i)=>{b.dataset.k=BARK[i];b.setAttribute('role','button');b.tabIndex=0;b.setAttribute('aria-pressed',String(focus===BARK[i]))});
  pn.classList.toggle('focus',!!focus);
 }
-function setFocus(k){focus=(focus===k?null:k);wireBars();drawRoutes(false)}
+function setFocus(k){focus=(focus===k?null:k);wireBars();drawRoutes(false,!!focus)}
 document.getElementById('panel').addEventListener('click',e=>{const b=e.target.closest('.bar');if(b)setFocus(b.dataset.k)});
 document.getElementById('panel').addEventListener('keydown',e=>{const b=e.target.closest('.bar');if(b&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setFocus(b.dataset.k)}});
 // theme + font
