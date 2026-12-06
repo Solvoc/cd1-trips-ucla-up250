@@ -22,6 +22,7 @@
 :root[data-font=arial]{--font:Arial,Helvetica,sans-serif;--font2:Arial,Helvetica,sans-serif}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font);overflow-x:clip}
 h1,h2,h3{font-weight:800;line-height:1.08;margin:0;text-wrap:balance}
+header h1{max-width:none}
 .band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
 .wrap{max-width:1240px;margin:0 auto}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -32,7 +33,9 @@ h1,h2,h3{font-weight:800;line-height:1.08;margin:0;text-wrap:balance}
 <style>
 header.band{padding-bottom:8px}
 header h1{font-size:clamp(30px,4.4vw,46px)}
-header p{margin:10px 0 0;color:var(--mute);max-width:70ch}
+header .wrap{max-width:none!important;width:100%}
+header h1,header p{max-width:none!important;width:100%;inline-size:100%;text-wrap:wrap!important}
+header p{margin:10px 0 0;color:var(--mute)}
 .pick{display:flex;flex-wrap:wrap;align-items:end;gap:10px 14px;padding:16px 0 6px}
 .pick label{display:grid;gap:4px;font:600 14px var(--font2);color:var(--mute);flex:1 1 240px;max-width:340px}
 .pick select{font:600 16px var(--font);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:8px 36px 8px 12px;appearance:none;cursor:pointer;
